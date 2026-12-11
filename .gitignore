@@ -24,6 +24,7 @@ data/hr_assistant.db
 data/policies/*.pdf
 data/policies/**/*.pdf
 data/index/
+data/model_cache/
 
 # Logs & OS artifacts
 logs/

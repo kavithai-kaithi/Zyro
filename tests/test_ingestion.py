@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from backend.ingestion import (
+    FastEmbedAdapter,
     IngestionError,
     build_vector_index,
     discover_pdfs,
@@ -77,3 +78,9 @@ def test_build_and_reload_vector_index_persists_manifest(
 def test_build_vector_index_raises_when_no_pdfs(test_settings) -> None:
     with pytest.raises(IngestionError):
         build_vector_index(test_settings, embeddings=DeterministicHashEmbeddings())
+
+
+def test_fastembed_adapter_normalizes_vectors() -> None:
+    normed = FastEmbedAdapter._normalize([3.0, 4.0])
+    assert pytest.approx(normed[0], rel=1e-5) == 0.6
+    assert pytest.approx(normed[1], rel=1e-5) == 0.8

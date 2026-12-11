@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import faiss  # noqa: F401 - Load FAISS DLLs early on Windows before other native extensions
+import numpy as np
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_community.vectorstores import FAISS
 from langchain_core.documents import Document
@@ -236,8 +238,66 @@ def split_documents(
     return chunks
 
 
+class FastEmbedAdapter(Embeddings):
+    """Lightweight ONNX-backed LangChain Embeddings adapter using fastembed."""
+
+    def __init__(
+        self,
+        model_name: str,
+        cache_dir: Path | None = None,
+        threads: int = 1,
+    ) -> None:
+        from fastembed import TextEmbedding
+
+        resolved_cache = cache_dir or (
+            Path(__file__).resolve().parent.parent / "data" / "model_cache"
+        )
+        resolved_cache.mkdir(parents=True, exist_ok=True)
+        self.model_name = model_name
+        self._model = TextEmbedding(
+            model_name=model_name,
+            cache_dir=str(resolved_cache),
+            threads=threads,
+        )
+
+    @staticmethod
+    def _normalize(vec: Any) -> list[float]:
+        arr = np.asarray(vec, dtype=np.float32)
+        norm = float(np.linalg.norm(arr))
+        if norm > 0.0:
+            arr = arr / norm
+        return arr.tolist()
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return [self._normalize(v) for v in self._model.embed(texts)]
+
+    def embed_query(self, text: str) -> list[float]:
+        vectors = list(self._model.embed([text]))
+        if not vectors:
+            return []
+        return self._normalize(vectors[0])
+
+
 def create_embeddings(model_name: str) -> Embeddings:
-    """Instantiate HuggingFace embeddings, preferring local cache first for fast startup."""
+    """Instantiate lightweight ONNX embeddings when configured or when PyTorch is absent."""
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+    backend_choice = os.getenv("EMBEDDING_BACKEND", "auto").strip().lower()
+    has_hf = (
+        importlib.util.find_spec("langchain_huggingface") is not None
+        and importlib.util.find_spec("sentence_transformers") is not None
+    )
+    has_fastembed = importlib.util.find_spec("fastembed") is not None
+
+    if backend_choice == "fastembed" or (
+        backend_choice == "auto" and has_fastembed and not has_hf
+    ):
+        return FastEmbedAdapter(model_name=model_name)
+
     from langchain_huggingface import HuggingFaceEmbeddings
 
     try:

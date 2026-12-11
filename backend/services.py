@@ -59,6 +59,13 @@ class HRHelpDeskService:
         else:
             self.session_factory = session_factory
 
+        # If index was pre-built during container build (--no-db), register manifest on boot
+        active_manifest = get_active_manifest(self.settings)
+        if active_manifest is not None:
+            with session_scope(self.session_factory) as session:
+                if not PolicyRepository.list_policy_documents(session):
+                    PolicyRepository.sync_manifest(session, active_manifest)
+
     def get_default_demo_user(self) -> User:
         """Return default local-demo user when login is disabled."""
         with session_scope(self.session_factory) as session:
