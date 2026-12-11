@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import importlib.util
 import json
 import os
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -254,11 +256,19 @@ class FastEmbedAdapter(Embeddings):
         )
         resolved_cache.mkdir(parents=True, exist_ok=True)
         self.model_name = model_name
-        self._model = TextEmbedding(
-            model_name=model_name,
-            cache_dir=str(resolved_cache),
-            threads=threads,
-        )
+        try:
+            self._model = TextEmbedding(
+                model_name=model_name,
+                cache_dir=str(resolved_cache),
+                threads=threads,
+                local_files_only=True,
+            )
+        except Exception:  # noqa: BLE001
+            self._model = TextEmbedding(
+                model_name=model_name,
+                cache_dir=str(resolved_cache),
+                threads=threads,
+            )
 
     @staticmethod
     def _normalize(vec: Any) -> list[float]:
@@ -365,6 +375,8 @@ def build_vector_index(
 
     vector_store = FAISS.from_documents(all_chunks, embedder)
     vector_store.save_local(str(build_dir))
+    del vector_store
+    gc.collect()
 
     # Validate reload before marking this version active
     reloaded = FAISS.load_local(
@@ -453,6 +465,48 @@ def index_needs_sync(settings: Settings) -> bool:
     indexed_hashes = {doc.source_file: doc.file_hash for doc in manifest.documents}
     current_hashes = {pdf.name: compute_file_hash(pdf) for pdf in pdfs}
     return indexed_hashes != current_hashes
+
+
+def seed_prebuilt_index_if_needed(
+    settings: Settings,
+    prebuilt_dir: Path | None = None,
+) -> bool:
+    """Seed active index from committed data/prebuilt_index when policies match and no index exists."""
+    if get_active_manifest(settings) is not None:
+        return False
+
+    pdfs = discover_pdfs(settings.policies_dir)
+    if not pdfs:
+        return False
+
+    source_dir = prebuilt_dir or (Path(__file__).resolve().parent.parent / "data" / "prebuilt_index")
+    active_file = source_dir / "active.json"
+    if not active_file.exists():
+        return False
+
+    pointer = json.loads(active_file.read_text(encoding="utf-8"))
+    version = pointer.get("index_version")
+    if not version:
+        return False
+
+    src_build = source_dir / "builds" / version
+    src_manifest = src_build / "manifest.json"
+    if not (src_build / "index.faiss").exists() or not src_manifest.exists():
+        return False
+
+    manifest_data = json.loads(src_manifest.read_text(encoding="utf-8"))
+    prebuilt_hashes = {d["source_file"]: d["file_hash"] for d in manifest_data.get("documents", [])}
+    current_hashes = {pdf.name: compute_file_hash(pdf) for pdf in pdfs}
+    if prebuilt_hashes != current_hashes:
+        return False
+
+    dst_build = settings.faiss_index_dir / "builds" / version
+    dst_build.mkdir(parents=True, exist_ok=True)
+    for fname in ("index.faiss", "index.pkl", "manifest.json"):
+        shutil.copy2(src_build / fname, dst_build / fname)
+    settings.faiss_index_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(active_file, settings.faiss_index_dir / "active.json")
+    return True
 
 
 def load_active_index(

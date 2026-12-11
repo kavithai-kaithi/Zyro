@@ -13,6 +13,7 @@ from backend.ingestion import (
     discover_pdfs,
     load_active_index,
     load_and_validate_pdf,
+    seed_prebuilt_index_if_needed,
     split_documents,
 )
 from tests.conftest import DeterministicHashEmbeddings, write_synthetic_pdf
@@ -84,3 +85,17 @@ def test_fastembed_adapter_normalizes_vectors() -> None:
     normed = FastEmbedAdapter._normalize([3.0, 4.0])
     assert pytest.approx(normed[0], rel=1e-5) == 0.6
     assert pytest.approx(normed[1], rel=1e-5) == 0.8
+
+
+def test_seed_prebuilt_index_skips_when_empty_and_seeds_when_matching(
+    test_settings,
+    tmp_path: Path,
+) -> None:
+    # Empty policies_dir -> should not seed
+    assert not seed_prebuilt_index_if_needed(test_settings)
+
+    # Point policies_dir to repo root (11 matching PDFs) -> seeds from data/prebuilt_index
+    root_settings = type(test_settings)(**{**test_settings.__dict__, "policies_dir": Path(__file__).resolve().parent.parent})
+    assert seed_prebuilt_index_if_needed(root_settings)
+    _, manifest = load_active_index(root_settings, embeddings=DeterministicHashEmbeddings())
+    assert manifest.document_count == 11

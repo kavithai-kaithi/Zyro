@@ -28,6 +28,7 @@ from backend.ingestion import (
     discover_pdfs,
     get_active_manifest,
     index_needs_sync,
+    seed_prebuilt_index_if_needed,
 )
 from backend.models import Conversation, Feedback, IndexBuild, PolicyDocument, User
 from backend.rag_engine import RAGEngine
@@ -58,6 +59,9 @@ class HRHelpDeskService:
             self.session_factory = create_session_factory(engine)
         else:
             self.session_factory = session_factory
+
+        # Seed prebuilt baseline index if available and matching current PDFs
+        seed_prebuilt_index_if_needed(self.settings)
 
         # If index was pre-built during container build (--no-db), register manifest on boot
         active_manifest = get_active_manifest(self.settings)
