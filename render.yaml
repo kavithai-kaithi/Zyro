@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: zyro-hr-helpdesk
+    runtime: python
+    plan: starter
+    buildCommand: >-
+      pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+      && pip install --no-cache-dir -r requirements.txt
+    startCommand: >-
+      streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.11"
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        fromDatabase:
+          name: zyro-hr-db
+          property: connectionString
+      - key: EMBEDDING_MODEL
+        value: sentence-transformers/all-MiniLM-L6-v2
+      - key: LLM_MODEL
+        value: openai/gpt-oss-120b
+      - key: LLM_TEMPERATURE
+        value: "0"
+      - key: CHUNK_SIZE
+        value: "800"
+      - key: CHUNK_OVERLAP
+        value: "150"
+      - key: RETRIEVAL_K
+        value: "4"
+      - key: RETRIEVAL_FETCH_K
+        value: "12"
+      - key: RETRIEVAL_LAMBDA_MULT
+        value: "0.6"
+      - key: MIN_RELEVANCE_SCORE
+        value: "0.35"
+      - key: APP_MODE
+        value: local_demo
+      - key: AUTH_ENABLED
+        value: "false"
+
+databases:
+  - name: zyro-hr-db
+    plan: free

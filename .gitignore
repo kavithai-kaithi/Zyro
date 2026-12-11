@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local Databases
+*.db
+*.sqlite
+*.sqlite3
+data/hr_assistant.db
+
+# Confidential HR Policies & Private Vector Indexes
+data/policies/*.pdf
+data/policies/**/*.pdf
+data/index/
+
+# Logs & OS artifacts
+logs/
+*.log
+.DS_Store
+Thumbs.db
