@@ -119,3 +119,12 @@ def test_newly_added_pdf_is_auto_indexed_and_answered(
     assert "$500" in res.answer
     assert any(c.source_file == "11_Remote_Equipment_Policy.pdf" for c in res.citations)
     assert service.get_knowledge_base_summary()["document_count"] == 3
+
+    # Admin activity log and clear all history + delete PDF work cleanly
+    assert len(service.list_admin_recent_activity(admin)) >= 1
+    deleted_count = service.clear_all_conversations(employee)
+    assert deleted_count == 1
+    assert service.list_conversations(employee) == []
+
+    updated_manifest = service.delete_policy_pdf(admin, "11_Remote_Equipment_Policy.pdf")
+    assert updated_manifest.document_count == 2

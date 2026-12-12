@@ -112,6 +112,16 @@ class ConversationRepository:
         return True
 
     @staticmethod
+    def delete_all_user_conversations(session: Session, user_id: str) -> int:
+        convos = list(
+            session.scalars(select(Conversation).where(Conversation.user_id == user_id)).all()
+        )
+        for convo in convos:
+            session.delete(convo)
+        session.flush()
+        return len(convos)
+
+    @staticmethod
     def add_message(
         session: Session,
         conversation: Conversation,
@@ -326,3 +336,24 @@ class PolicyRepository:
             "helpful_count": int(helpful_count),
             "not_helpful_count": int(not_helpful_count),
         }
+
+    @staticmethod
+    def list_recent_assistant_activity(
+        session: Session, limit: int = 15
+    ) -> list[dict[str, object]]:
+        stmt = (
+            select(Message)
+            .where(Message.role == "assistant")
+            .order_by(desc(Message.created_at))
+            .limit(limit)
+        )
+        rows = list(session.scalars(stmt).all())
+        return [
+            {
+                "Status": "Refused" if m.is_refusal else "Answered",
+                "Answer Preview": (m.content[:90] + "...") if len(m.content) > 90 else m.content,
+                "Latency (ms)": m.latency_ms if m.latency_ms is not None else "-",
+                "Time": m.created_at.strftime("%Y-%m-%d %H:%M UTC"),
+            }
+            for m in rows
+        ]

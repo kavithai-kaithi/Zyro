@@ -105,7 +105,7 @@ def get_settings(env_file: Path | str | None = None, reload_env: bool = False) -
         retrieval_k=int(os.getenv("RETRIEVAL_K", "4")),
         retrieval_fetch_k=int(os.getenv("RETRIEVAL_FETCH_K", "12")),
         retrieval_lambda_mult=float(os.getenv("RETRIEVAL_LAMBDA_MULT", "0.6")),
-        min_relevance_score=float(os.getenv("MIN_RELEVANCE_SCORE", "0.35")),
+        min_relevance_score=float(os.getenv("MIN_RELEVANCE_SCORE", "0.26")),
         app_mode=os.getenv("APP_MODE", "local_demo").strip(),
         auth_enabled=_parse_bool(os.getenv("AUTH_ENABLED"), False),
         admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", "").strip(),

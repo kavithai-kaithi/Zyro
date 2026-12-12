@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
 import streamlit as st
 
 from backend.auth import AuthorizationError, is_admin_user
 from backend.config import get_settings
-from backend.ingestion import index_needs_sync
+from backend.ingestion import discover_pdfs, index_needs_sync
 from backend.models import Conversation, User
 from backend.repositories import ConversationRepository
 from backend.schemas import Citation
@@ -14,14 +16,18 @@ from backend.services import HRHelpDeskService
 from ui.components import (
     ICON_PATH,
     LOGO_PATH,
+    format_chat_for_export,
     get_assistant_avatar,
     render_citations,
     render_response_footer,
     render_sidebar_brand,
+    render_sidebar_hr_contacts,
     render_top_header,
     render_welcome_empty_state,
 )
 from ui.styles import inject_corporate_styles
+
+ADMIN_COMMAND = "//nirvaagi"
 
 st.set_page_config(
     page_title="Zyro Dynamics HR Help Desk",
@@ -47,6 +53,10 @@ def _init_session_state(service: HRHelpDeskService) -> None:
         st.session_state["pending_question"] = None
     if "is_processing" not in st.session_state:
         st.session_state["is_processing"] = False
+    if "confirm_clear_history" not in st.session_state:
+        st.session_state["confirm_clear_history"] = False
+    if "prompt_admin_password" not in st.session_state:
+        st.session_state["prompt_admin_password"] = False
     if "current_user" not in st.session_state:
         if not service.settings.auth_enabled:
             st.session_state["current_user"] = service.get_default_demo_user()
@@ -80,6 +90,29 @@ def _deduplicate_recent_conversations(
             break
 
     return sorted(unique, key=lambda c: c.updated_at, reverse=True)
+
+
+def _activate_nirvaagi_admin(service: HRHelpDeskService, user: User) -> None:
+    """Handle //nirvaagi admin activation without exposing admin controls to regular users."""
+    if is_admin_user(user):
+        st.session_state["active_page"] = "admin"
+        st.rerun()
+        return
+
+    if service.settings.auth_enabled:
+        st.warning("Administrator permissions are required. Please sign in with an HR Admin account.")
+        return
+
+    if service.settings.admin_password_hash:
+        st.session_state["prompt_admin_password"] = True
+        st.rerun()
+        return
+
+    if service.settings.app_mode == "local_demo":
+        st.session_state["current_user"] = service.get_demo_admin_user()
+        st.session_state["active_conversation_id"] = None
+        st.session_state["active_page"] = "admin"
+        st.rerun()
 
 
 def _render_sign_in_view(service: HRHelpDeskService) -> None:
@@ -123,16 +156,42 @@ def _render_sidebar(service: HRHelpDeskService, user: User, kb_summary: dict) ->
         if st.button("+ New chat", use_container_width=True, key="sidebar_new_chat"):
             st.session_state["active_conversation_id"] = None
             st.session_state["active_page"] = "chat"
+            st.session_state["confirm_clear_history"] = False
             st.rerun()
+
+        # 3. Export active conversation (.txt)
+        active_convo_id = st.session_state.get("active_conversation_id")
+        if active_convo_id:
+            active_convo = service.get_conversation(user, active_convo_id)
+            if active_convo and active_convo.messages:
+                export_payload = [
+                    {
+                        "role": m.role,
+                        "content": m.content,
+                        "citations": [
+                            {"source_file": c.source_file, "page_number": c.page_number}
+                            for c in m.citations
+                        ],
+                    }
+                    for m in active_convo.messages
+                ]
+                st.download_button(
+                    label="Download Chat (.txt)",
+                    data=format_chat_for_export(export_payload),
+                    file_name="zyro_hr_chat.txt",
+                    mime="text/plain",
+                    use_container_width=True,
+                    key="sidebar_download_chat",
+                )
 
         st.divider()
 
-        # 3. Recent conversations (deduplicated by title)
+        # 4. Recent conversations (deduplicated by title) + Clear All History
         st.markdown("### Recent conversations")
         raw_recent = service.list_conversations(user, limit=40)
         recent = _deduplicate_recent_conversations(
             raw_recent,
-            active_conversation_id=st.session_state.get("active_conversation_id"),
+            active_conversation_id=active_convo_id,
             limit=12,
         )
         if not recent:
@@ -161,25 +220,56 @@ def _render_sidebar(service: HRHelpDeskService, user: User, kb_summary: dict) ->
                             st.session_state["active_conversation_id"] = None
                         st.rerun()
 
+            if not st.session_state.get("confirm_clear_history"):
+                if st.button("Clear All History", key="clear_history_btn", use_container_width=True):
+                    st.session_state["confirm_clear_history"] = True
+                    st.rerun()
+            else:
+                c_yes, c_no = st.columns(2)
+                with c_yes:
+                    if st.button("Confirm Clear", key="confirm_clear_yes", use_container_width=True):
+                        service.clear_all_conversations(user)
+                        st.session_state["active_conversation_id"] = None
+                        st.session_state["confirm_clear_history"] = False
+                        st.rerun()
+                with c_no:
+                    if st.button("Cancel", key="confirm_clear_no", use_container_width=True):
+                        st.session_state["confirm_clear_history"] = False
+                        st.rerun()
+
         st.divider()
 
-        # 4. Indexed policies summary
-        st.markdown("### Indexed policies")
+        # 5. Indexed policies + Downloadable Company PDFs for employees
+        st.markdown("### Company Policy PDFs")
+        pdf_paths = discover_pdfs(service.settings.policies_dir)
         if kb_summary["has_active_index"]:
             st.caption(
                 f"{kb_summary['document_count']} documents | "
                 f"{kb_summary['page_count']} pages | "
                 f"{kb_summary['chunk_count']} chunks"
             )
-            with st.expander(f"View {len(kb_summary['available_pdf_names'])} approved PDFs", expanded=False):
-                for name in kb_summary["available_pdf_names"]:
-                    st.caption(f"• {name}")
         else:
             st.caption("No policy index active yet.")
 
+        if pdf_paths:
+            with st.expander(f"Download Policy PDFs ({len(pdf_paths)})", expanded=False):
+                for pdf_path in pdf_paths:
+                    try:
+                        pdf_bytes = pdf_path.read_bytes()
+                    except OSError:
+                        continue
+                    st.download_button(
+                        label=f"📄 {pdf_path.name}",
+                        data=pdf_bytes,
+                        file_name=pdf_path.name,
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key=f"dl_pdf_{pdf_path.name}",
+                    )
+
         st.divider()
 
-        # 5. Role controls
+        # 6. Admin navigation ONLY shown once authenticated/unlocked as admin (via //nirvaagi)
         if is_admin_user(user):
             nav_label = (
                 "← Back to Chat"
@@ -191,19 +281,14 @@ def _render_sidebar(service: HRHelpDeskService, user: User, kb_summary: dict) ->
                     "chat" if st.session_state["active_page"] == "admin" else "admin"
                 )
                 st.rerun()
-        elif not service.settings.auth_enabled and service.settings.app_mode == "local_demo":
-            with st.expander("HR Admin Operator"):
-                op_password = ""
-                if service.settings.admin_password_hash:
-                    op_password = st.text_input("Operator password", type="password", key="op_pw")
-                if st.button("Switch to HR Admin mode", key="switch_demo_admin", use_container_width=True):
-                    if service.verify_admin_operator_password(op_password):
-                        st.session_state["current_user"] = service.get_demo_admin_user()
-                        st.session_state["active_conversation_id"] = None
-                        st.session_state["active_page"] = "admin"
-                        st.rerun()
-                    else:
-                        st.error("Invalid operator password.")
+
+            if not service.settings.auth_enabled:
+                if st.button("Return to Employee view", use_container_width=True, key="return_demo_emp"):
+                    st.session_state["current_user"] = service.get_default_demo_user()
+                    st.session_state["active_conversation_id"] = None
+                    st.session_state["active_page"] = "chat"
+                    st.rerun()
+            st.divider()
 
         if service.settings.auth_enabled:
             if st.button("Sign out", use_container_width=True, key="sidebar_sign_out"):
@@ -211,20 +296,13 @@ def _render_sidebar(service: HRHelpDeskService, user: User, kb_summary: dict) ->
                 st.session_state["active_conversation_id"] = None
                 st.session_state["active_page"] = "chat"
                 st.rerun()
-        elif is_admin_user(user):
-            if st.button("Return to Employee view", use_container_width=True, key="return_demo_emp"):
-                st.session_state["current_user"] = service.get_default_demo_user()
-                st.session_state["active_conversation_id"] = None
-                st.session_state["active_page"] = "chat"
-                st.rerun()
 
-        st.divider()
-
-        # 6. Help / About & local storage notice
+        # 7. HR Contact & Escalation + Help / About
+        render_sidebar_hr_contacts()
         with st.expander("Help / About"):
             st.caption(
-                "Answers are grounded strictly in approved Zyro Dynamics HR policy PDFs. "
-                "Conversations and feedback are stored in the configured database for quality and history support."
+                "Answers are grounded strictly in approved Zyro Dynamics policy PDFs. "
+                "Conversations and feedback are stored in the configured database for history and quality tracking."
             )
 
 
@@ -233,60 +311,129 @@ def _render_admin_view(service: HRHelpDeskService, user: User, kb_summary: dict)
         st.error("Administrator permissions are required to view this page.")
         return
 
-    st.subheader("HR Policy Knowledge Base & Operational Metrics")
+    col_title, col_exit = st.columns([4, 1.3])
+    with col_title:
+        st.subheader("HR Knowledge Base & Admin Dashboard")
+    with col_exit:
+        if st.button("← Exit Admin Mode", key="admin_top_exit", use_container_width=True):
+            if not service.settings.auth_enabled:
+                st.session_state["current_user"] = service.get_default_demo_user()
+                st.session_state["active_conversation_id"] = None
+            st.session_state["active_page"] = "chat"
+            st.rerun()
 
     metrics = service.get_admin_metrics(user)
+    total_q = metrics["total_questions"] or 0
+    refusals = metrics["refusal_count"] or 0
+    answered = max(0, total_q - refusals)
+    refusal_rate = f"{round((refusals / total_q) * 100)}%" if total_q else "0%"
     avg_lat = f"{metrics['avg_latency_ms']} ms" if metrics["avg_latency_ms"] is not None else "—"
-    fb_summary = f"{metrics['helpful_count']} 👍 / {metrics['not_helpful_count']} 👎"
+    helpful = metrics["helpful_count"] or 0
+    not_helpful = metrics["not_helpful_count"] or 0
+    fb_total = helpful + not_helpful
+    fb_rate = f" ({round((helpful / fb_total) * 100)}%)" if fb_total else ""
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Indexed Docs / Chunks", f"{kb_summary['document_count']} / {kb_summary['chunk_count']}")
-    k2.metric("Questions (Refusals)", f"{metrics['total_questions']} ({metrics['refusal_count']})")
-    k3.metric("Avg Response Latency", avg_lat)
-    k4.metric("Feedback Summary", fb_summary)
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Docs / Pages / Chunks", f"{kb_summary['document_count']} / {kb_summary['page_count']} / {kb_summary['chunk_count']}")
+    k2.metric("Conversations", str(metrics["total_conversations"]))
+    k3.metric("Answered / Refused", f"{answered} / {refusals} ({refusal_rate})")
+    k4.metric("Avg Latency", avg_lat)
+    k5.metric("Feedback (👍 / 👎)", f"{helpful} / {not_helpful}{fb_rate}")
 
-    st.markdown("#### Upload & Auto-Index Policy PDF")
+    with st.expander("System & RAG Configuration Details", expanded=False):
+        db_dialect = service.session_factory.kw["bind"].dialect.name
+        embed_backend = os.getenv("EMBEDDING_BACKEND", "auto")
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(f"- **Active Index Version:** `{kb_summary['index_version'] or 'None'}`")
+            st.markdown(f"- **Policies Directory:** `{service.settings.policies_dir}`")
+            st.markdown(f"- **Database Engine:** `{db_dialect}`")
+            st.markdown(f"- **Auth Enabled:** `{service.settings.auth_enabled}` (`{service.settings.app_mode}`)")
+        with c2:
+            st.markdown(f"- **LLM Model:** `{service.settings.llm_model}` (temp `{service.settings.llm_temperature}`)")
+            st.markdown(f"- **Embedding Model:** `{service.settings.embedding_model}` (`{embed_backend}`)")
+            st.markdown(f"- **Chunk Size / Overlap:** `{service.settings.chunk_size} / {service.settings.chunk_overlap}`")
+            st.markdown(f"- **MMR Retrieval:** `k={service.settings.retrieval_k}`, `fetch_k={service.settings.retrieval_fetch_k}`, `min_score={service.settings.min_relevance_score}`")
+
+    st.markdown("#### Upload & Auto-Index New Policy PDF(s)")
     st.caption(
-        "Any PDF uploaded here (or added directly to `data/policies/`) is automatically indexed so users can ask questions about it immediately."
+        "Upload one or more approved PDFs below. Files are validated, saved to the knowledge base folder, "
+        "and indexed automatically so employees can ask questions about them right away."
     )
-    uploaded_file = st.file_uploader(
-        "Select an approved Zyro Dynamics policy or reference PDF",
+    uploaded_files = st.file_uploader(
+        "Select approved policy or reference PDF file(s)",
         type=["pdf"],
-        accept_multiple_files=False,
+        accept_multiple_files=True,
     )
-    if uploaded_file is not None:
-        if st.button("Upload & Index PDF", type="primary", key="save_uploaded_pdf_btn"):
-            with st.spinner(f"Saving and indexing '{uploaded_file.name}'..."):
+    if uploaded_files:
+        if st.button("Upload & Index PDF(s)", type="primary", key="save_uploaded_pdf_btn"):
+            with st.spinner(f"Validating and indexing {len(uploaded_files)} PDF(s)..."):
                 try:
-                    saved_path = service.save_uploaded_policy_pdf(
-                        admin_user=user,
-                        filename=uploaded_file.name,
-                        content_bytes=uploaded_file.getvalue(),
-                    )
+                    saved_names: list[str] = []
+                    for uf in uploaded_files:
+                        saved_path = service.save_uploaded_policy_pdf(
+                            admin_user=user,
+                            filename=uf.name,
+                            content_bytes=uf.getvalue(),
+                        )
+                        saved_names.append(saved_path.name)
+
                     manifest = service.rebuild_index(admin_user=user)
-                    st.success(
-                        f"Saved '{saved_path.name}' and activated index '{manifest.index_version}' "
-                        f"({manifest.document_count} documents, {manifest.page_count} pages, {manifest.chunk_count} chunks)."
-                    )
+                    failed_uploads = [
+                        d for d in manifest.documents
+                        if d.source_file in saved_names and d.status != "active"
+                    ]
+                    if failed_uploads:
+                        for bad in failed_uploads:
+                            st.warning(
+                                f"'{bad.source_file}' could not be indexed ({bad.error_message})."
+                            )
+                    else:
+                        st.success(
+                            f"Uploaded & indexed {', '.join(saved_names)}! Active index '{manifest.index_version}' "
+                            f"now has {manifest.document_count} documents, {manifest.page_count} pages, and {manifest.chunk_count} chunks."
+                        )
                     st.rerun()
                 except Exception as exc:  # noqa: BLE001
                     st.error(f"Upload / indexing failed: {exc}")
 
-    st.markdown("#### Index Rebuild")
-    st.caption(
-        "Rebuilding creates a new versioned FAISS index and validates counts before replacing the active index."
-    )
-    if st.button("Rebuild Policy Index", type="primary", key="rebuild_index_btn"):
-        with st.spinner("Validating PDFs, generating embeddings, and building FAISS index..."):
-            try:
-                manifest = service.rebuild_index(admin_user=user)
-                st.success(
-                    f"Index '{manifest.index_version}' activated: "
-                    f"{manifest.document_count} documents, {manifest.page_count} pages, {manifest.chunk_count} chunks."
-                )
-                st.rerun()
-            except Exception as exc:  # noqa: BLE001
-                st.error(f"Index rebuild failed: {exc}")
+    col_rebuild, col_remove = st.columns(2)
+    with col_rebuild:
+        st.markdown("#### Manual Index Rebuild")
+        if st.button("Rebuild Policy Index", key="rebuild_index_btn", use_container_width=True):
+            with st.spinner("Validating PDFs and rebuilding FAISS index..."):
+                try:
+                    manifest = service.rebuild_index(admin_user=user)
+                    st.success(
+                        f"Index '{manifest.index_version}' activated: "
+                        f"{manifest.document_count} documents, {manifest.page_count} pages, {manifest.chunk_count} chunks."
+                    )
+                    st.rerun()
+                except Exception as exc:  # noqa: BLE001
+                    st.error(f"Index rebuild failed: {exc}")
+
+    with col_remove:
+        st.markdown("#### Remove a Policy PDF")
+        available_names = kb_summary["available_pdf_names"]
+        if len(available_names) > 1:
+            selected_to_delete = st.selectbox(
+                "Select PDF to remove",
+                options=available_names,
+                key="admin_delete_pdf_select",
+                label_visibility="collapsed",
+            )
+            if st.button("Remove & Re-index", key="admin_delete_pdf_btn", use_container_width=True):
+                with st.spinner(f"Removing '{selected_to_delete}' and rebuilding index..."):
+                    try:
+                        manifest = service.delete_policy_pdf(admin_user=user, filename=selected_to_delete)
+                        st.success(
+                            f"Removed '{selected_to_delete}'. Active index now has {manifest.document_count} documents."
+                        )
+                        st.rerun()
+                    except Exception as exc:  # noqa: BLE001
+                        st.error(f"Could not remove PDF: {exc}")
+        else:
+            st.caption("At least one active PDF is required in the knowledge base.")
 
     st.markdown("#### Policy Document Inventory")
     docs = service.list_admin_policies(user)
@@ -343,6 +490,13 @@ def _render_admin_view(service: HRHelpDeskService, user: User, kb_summary: dict)
         else:
             st.caption("No feedback submitted yet.")
 
+    st.markdown("#### Recent Assistant Q&A Activity")
+    activity_rows = service.list_admin_recent_activity(user, limit=15)
+    if activity_rows:
+        st.dataframe(activity_rows, use_container_width=True, hide_index=True)
+    else:
+        st.caption("No Q&A activity recorded yet.")
+
 
 def _handle_question_submission(
     service: HRHelpDeskService,
@@ -384,6 +538,28 @@ def _handle_question_submission(
 
 
 def _render_chat_view(service: HRHelpDeskService, user: User, kb_summary: dict) -> None:
+    if st.session_state.get("prompt_admin_password"):
+        with st.form("nirvaagi_pw_form"):
+            pw = st.text_input("Enter HR Admin operator password", type="password")
+            c_sub, c_cancel = st.columns(2)
+            with c_sub:
+                submitted = st.form_submit_button("Unlock Admin Panel", use_container_width=True)
+            with c_cancel:
+                cancelled = st.form_submit_button("Cancel", use_container_width=True)
+
+            if cancelled:
+                st.session_state["prompt_admin_password"] = False
+                st.rerun()
+            if submitted:
+                if service.verify_admin_operator_password(pw):
+                    st.session_state["prompt_admin_password"] = False
+                    st.session_state["current_user"] = service.get_demo_admin_user()
+                    st.session_state["active_conversation_id"] = None
+                    st.session_state["active_page"] = "admin"
+                    st.rerun()
+                else:
+                    st.error("Invalid operator password.")
+
     convo_id = st.session_state.get("active_conversation_id")
     conversation = service.get_conversation(user, convo_id) if convo_id else None
 
@@ -441,6 +617,9 @@ def _render_chat_view(service: HRHelpDeskService, user: User, kb_summary: dict) 
     )
     question_to_run = pending or user_input
     if question_to_run:
+        if question_to_run.strip().lower() == ADMIN_COMMAND:
+            _activate_nirvaagi_admin(service, user)
+            return
         _handle_question_submission(service, user, question_to_run)
         if not st.session_state.get("is_processing"):
             st.rerun()
@@ -454,6 +633,12 @@ def main() -> None:
     user: User | None = st.session_state.get("current_user")
     if user is None:
         _render_sign_in_view(service)
+        return
+
+    # Support optional URL parameter (?nirvaagi or ?admin=nirvaagi) in addition to //nirvaagi chat command
+    if "nirvaagi" in st.query_params or str(st.query_params.get("admin", "")).lower() == "nirvaagi":
+        st.query_params.clear()
+        _activate_nirvaagi_admin(service, user)
         return
 
     if index_needs_sync(service.settings):

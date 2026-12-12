@@ -212,3 +212,33 @@ def render_response_footer(
                     st.session_state[f"show_comment_{message_id}"] = False
                     st.toast("Feedback saved. Thank you!")
                     st.rerun()
+
+
+def format_chat_for_export(messages: list[dict]) -> str:
+    """Format conversation messages and citations into a readable .txt export."""
+    lines = ["ZYRO DYNAMICS — HR HELP DESK CHAT EXPORT", "=" * 45, ""]
+    for msg in messages:
+        role = str(msg.get("role", "user")).upper()
+        content = str(msg.get("content", ""))
+        lines.append(f"{role}:\n{content}")
+        citations = msg.get("citations") or []
+        if citations:
+            lines.append("Sources:")
+            for cit in citations:
+                src = cit.get("source_file", "Unknown")
+                page = cit.get("page_number", 1)
+                lines.append(f"  - {src} (Page {page})")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def render_sidebar_hr_contacts() -> None:
+    """Render official Zyro Dynamics HR & escalation contacts in the sidebar."""
+    with st.expander("HR Contact & Escalation", expanded=False):
+        st.caption("**General HR:** hr.helpdesk@zyrodynamics.com")
+        st.caption("**Payroll & Reimbursements:** payroll@zyrodynamics.com")
+        st.caption("**Grievances:** hr.grievance@zyrodynamics.com")
+        st.caption("**POSH / ICC:** icc@zyrodynamics.com")
+        st.caption("**Finance & Expenses:** finance.helpdesk@zyrodynamics.com")
+        st.caption("**IT Helpdesk:** it.helpdesk@zyrodynamics.com")
+        st.caption("**HR Self-Service Portal:** hrportal.zyrodynamics.com")

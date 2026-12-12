@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import re
 import threading
@@ -137,6 +138,13 @@ class HRHelpDeskService:
                 session, conversation_id=conversation_id, user_id=user.id
             )
 
+    def clear_all_conversations(self, user: User) -> int:
+        """Delete all conversations belonging to user."""
+        with session_scope(self.session_factory) as session:
+            return ConversationRepository.delete_all_user_conversations(
+                session, user_id=user.id
+            )
+
     def sync_policies_if_changed(self) -> IndexManifest | None:
         """Detect newly added, updated, or removed PDFs in policies_dir and rebuild index automatically."""
         if not index_needs_sync(self.settings):
@@ -146,13 +154,16 @@ class HRHelpDeskService:
             if not index_needs_sync(self.settings):
                 return None
 
+            # Free old index before allocating a new one (important on 512MB RAM hosts)
+            self.rag_engine._vector_store = None
+            self.rag_engine._manifest = None
+            gc.collect()
+
             embedder = self.rag_engine._get_embeddings()
             manifest = build_vector_index(self.settings, embeddings=embedder)
             with session_scope(self.session_factory) as session:
                 PolicyRepository.sync_manifest(session, manifest)
 
-            self.rag_engine._vector_store = None
-            self.rag_engine._manifest = None
             return manifest
 
     def ask_question(
@@ -288,10 +299,16 @@ class HRHelpDeskService:
         """Rebuild and activate the FAISS index (admin only)."""
         require_admin(admin_user)
 
+        # Free active store before building a new index to reduce peak memory
+        self.rag_engine._vector_store = None
+        self.rag_engine._manifest = None
+        gc.collect()
+
         try:
+            embedder = self.rag_engine._get_embeddings()
             manifest = build_vector_index(
                 self.settings,
-                embeddings=self.rag_engine._embeddings,
+                embeddings=embedder,
                 approved_files=approved_files,
             )
         except IngestionError as exc:
@@ -302,10 +319,17 @@ class HRHelpDeskService:
         with session_scope(self.session_factory) as session:
             PolicyRepository.sync_manifest(session, manifest)
 
-        # Force RAG engine to reload on next query
-        self.rag_engine._vector_store = None
-        self.rag_engine._manifest = None
         return manifest
+
+    def delete_policy_pdf(self, admin_user: User, filename: str) -> IndexManifest:
+        """Remove a policy PDF from policies_dir and rebuild the active index (admin only)."""
+        require_admin(admin_user)
+        safe_name = Path(filename).name
+        target = self.settings.policies_dir / safe_name
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError(f"Policy file '{safe_name}' not found.")
+        target.unlink()
+        return self.rebuild_index(admin_user=admin_user)
 
     def list_admin_policies(self, admin_user: User) -> list[PolicyDocument]:
         """List policy document records (admin only)."""
@@ -330,3 +354,11 @@ class HRHelpDeskService:
         require_admin(admin_user)
         with session_scope(self.session_factory) as session:
             return PolicyRepository.list_recent_feedback(session, limit=limit)
+
+    def list_admin_recent_activity(
+        self, admin_user: User, limit: int = 15
+    ) -> list[dict[str, object]]:
+        """Return recent assistant Q&A activity summaries (admin only)."""
+        require_admin(admin_user)
+        with session_scope(self.session_factory) as session:
+            return PolicyRepository.list_recent_assistant_activity(session, limit=limit)

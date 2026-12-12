@@ -6,6 +6,24 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from ui.components import format_chat_for_export
+
+
+def test_format_chat_for_export_includes_roles_and_citations() -> None:
+    exported = format_chat_for_export(
+        [
+            {"role": "user", "content": "How many leave days?"},
+            {
+                "role": "assistant",
+                "content": "18 days of annual leave.",
+                "citations": [{"source_file": "02_Leave_Policy.pdf", "page_number": 1}],
+            },
+        ]
+    )
+    assert "USER:" in exported
+    assert "ASSISTANT:" in exported
+    assert "02_Leave_Policy.pdf (Page 1)" in exported
+
 
 def test_streamlit_app_renders_welcome_and_sidebar_without_errors(
     monkeypatch,
@@ -30,3 +48,4 @@ def test_streamlit_app_renders_welcome_and_sidebar_without_errors(
     assert not at.exception
     assert any("No policy knowledge base is currently indexed" in w.value for w in at.warning)
     assert any(b.label == "+ New chat" for b in at.sidebar.button)
+    assert not any("HR Admin" in b.label for b in at.sidebar.button)

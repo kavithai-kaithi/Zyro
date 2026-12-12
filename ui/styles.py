@@ -18,8 +18,9 @@ CORPORATE_CSS = """
         color: #0F2744;
     }
 
-    /* Hide top-right Deploy button, Streamlit toolbar, three-dots menu, status widget, and footer */
+    /* Hide top-right Deploy button, Streamlit toolbar, three-dots menu (Print / Record screen), status widget, and footer */
     [data-testid="stToolbar"],
+    [data-testid="stToolbarActions"],
     [data-testid="stAppDeployButton"],
     [data-testid="stMainMenu"],
     #MainMenu,
@@ -70,7 +71,8 @@ CORPORATE_CSS = """
         display: block;
         margin: 0 auto;
     }
-    section[data-testid="stSidebar"] .stButton > button {
+    section[data-testid="stSidebar"] .stButton > button,
+    section[data-testid="stSidebar"] .stDownloadButton > button {
         background-color: #1A3A63 !important;
         color: #FFFFFF !important;
         border: 1px solid #2D5588 !important;
@@ -79,7 +81,8 @@ CORPORATE_CSS = """
         min-height: 40px;
         transition: background-color 0.15s ease, border-color 0.15s ease;
     }
-    section[data-testid="stSidebar"] .stButton > button:hover {
+    section[data-testid="stSidebar"] .stButton > button:hover,
+    section[data-testid="stSidebar"] .stDownloadButton > button:hover {
         background-color: #244D82 !important;
         border-color: #4A7BB8 !important;
         color: #FFFFFF !important;

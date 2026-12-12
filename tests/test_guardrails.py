@@ -40,6 +40,25 @@ def test_has_sufficient_evidence_checks_threshold_and_content() -> None:
     assert not has_sufficient_evidence([(empty_doc, 0.99)], min_relevance_score=0.35)
 
 
+def test_has_sufficient_evidence_handles_typos_with_hybrid_overlap() -> None:
+    leave_doc = Document(
+        page_content="Full-time employees receive 18 days of annual leave per calendar year.",
+        metadata={"source_file": "02_Leave_Policy.pdf"},
+    )
+    # Slightly below 0.26 semantic score, yet overlaps on 'leave'/'policy' stems
+    assert has_sufficient_evidence(
+        [(leave_doc, 0.22)],
+        min_relevance_score=0.26,
+        question="wat is leav polcy",
+    )
+    # True out-of-scope query has zero overlap -> still refused
+    assert not has_sufficient_evidence(
+        [(leave_doc, 0.21)],
+        min_relevance_score=0.26,
+        question="weather in tokyo tomorrow",
+    )
+
+
 def test_normalize_answer_enforces_exact_fixed_refusal() -> None:
     answer, is_refusal = normalize_answer(
         "Sorry, this is outside the scope of Zyro Dynamics policy documents."
